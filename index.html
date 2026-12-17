@@ -3827,7 +3827,105 @@ function parse(raw){
     });
     s.text=cleaned;
   });
+  scenes.forEach(arrumarAcordes);        /* uma lista de acordes so, a mais completa */
+  scenes.forEach(function(s){            /* tira a marca de quem sobrou */
+    s.text=s.text.map(function(t){ return t.split(MARCA_ESQ).join('').trim(); });
+  });
   return scenes;
+}
+
+/* ---- a lista de acordes ---------------------------------------------
+   A cena de ACORDES traz a mesma lista DUAS vezes: na coluna estreita da
+   esquerda (marcada com \u0001 pelo leitor de PDF) e no meio da fala, a
+   direita. Fica **uma so, a mais completa** — em geral a da direita, que
+   ja esta no lugar certo da fala; a da esquerda vence quando a direita
+   veio faltando acorde.                                  Dela, 17/12. */
+
+function tokensDaLista(s){
+  return String(s||'').split(MARCA_ESQ).join('').trim().split(/\s+/).filter(Boolean);
+}
+/* As duas listas da MESMA cena: comparo por sobreposicao em vez de tentar
+   adivinhar o que e acorde. Reconhecer acorde por gramatica erra feio —
+   "Da", "Do", "Em", "Deus" comecam com letra de nota.                  */
+function mesmaLista(a,b){
+  if(!a.length||!b.length)return false;
+  const A=a.map(function(x){return x.toLowerCase();});
+  const B=b.map(function(x){return x.toLowerCase();});
+  const curto=A.length<=B.length?A:B, longo=A.length<=B.length?B:A;
+  let dentro=0;
+  curto.forEach(function(t){ if(longo.indexOf(t)>=0)dentro++; });
+  /* os DOIS lados precisam se cobrir. So "a curta cabe na longa" deixava
+     uma lista de um acorde so ("F°") casar com qualquer FRASE que citasse
+     aquele acorde — e, se a esquerda fosse a mais completa, a frase seria
+     substituida pela lista. Perder fala e pior que repetir acorde.     */
+  return dentro/curto.length>=0.6 && dentro/longo.length>=0.6;
+}
+/* Os acordes de dentro da lista, sem os artigos. O roteiro escreve a lista
+   de dois jeitos: solta ("D F° Em Em7(5-)") ou falada ("o Am, o G e o C").
+   Separo pela CAIXA, nao por gramatica de acorde: acorde vem sempre com
+   maiuscula, e "o"/"e"/"a" minusculos sao ligacao. E so assim que o "E"
+   acorde nao se confunde com o "e" conjuncao.                          */
+var LIGACAO=/^(?:o|a|e|os|as|do|da|de|no|na)$/;   /* sem a flag i, de proposito */
+function acordesDe(tokens){
+  return tokens.map(function(t){ return t.replace(/^[(,;.:]+|[,;.:]+$/g,''); })
+               .filter(function(t){ return t && !LIGACAO.test(t); });
+}
+/* A fala ja nomeia esses acordes, na mesma ordem? ("...esses acordes aqui:
+   o Am, o G, o E, o F, o Dm e o C, com essas..."). Se nomeia, a lista da
+   esquerda nao acrescenta nada e sai — e so a da direita fica, que e o que
+   ela pediu. Procuro a SEQUENCIA inteira, nao acorde por acorde: "E" e "A"
+   soltos aparecem em qualquer frase em portugues.                      */
+function falaNomeia(acordes,fala){
+  if(!acordes.length)return false;
+  var esc=function(s){ return s.replace(/[.*+?^${}()|[\]\\\/]/g,'\\$&'); };
+  var SEP='[\\s,;:·]+(?:(?:o|a|e|os|as|do|da|de)[\\s,;:·]+)*';
+  var antes = acordes.length===1
+      ? '(?:^|[\\s(])(?:o|a|do|da|de|no|na)[\\s]+'   /* um acorde so: exijo artigo */
+      : '(?:^|[\\s(:,])';
+  var re;
+  try{ re=new RegExp(antes+acordes.map(esc).join(SEP)+'(?=[\\s,.;:!?)]|$)'); }
+  catch(e){ return false; }
+  return re.test(fala);
+}
+function arrumarAcordes(sc){
+  if(!sc || sc.type!=='ACORDES' || !sc.text || !sc.text.length)return;
+
+  const marcadas=[];
+  sc.text.forEach(function(t,i){ if(t.indexOf(MARCA_ESQ)===0)marcadas.push(i); });
+  if(!marcadas.length)return;            /* sem coluna da esquerda: nada a fazer */
+
+  /* a esquerda pode ter quebrado em duas linhas seguidas: juntar */
+  const esq=tokensDaLista(marcadas.map(function(i){ return sc.text[i]; }).join(' '));
+
+  let alvo=-1;
+  for(let i=0;i<sc.text.length;i++){
+    if(marcadas.indexOf(i)>=0)continue;
+    if(mesmaLista(esq,tokensDaLista(sc.text[i]))){ alvo=i; break; }
+  }
+
+  const dir = alvo>=0 ? tokensDaLista(sc.text[alvo]) : [];
+  const fora = {};
+  let subir='';
+
+  if(alvo>=0 && dir.length>=esq.length){
+    marcadas.forEach(function(i){ fora[i]=1; });          /* a da direita basta */
+  } else if(alvo>=0){
+    sc.text[alvo]=esq.join(' ');                          /* a direita veio faltando */
+    marcadas.forEach(function(i){ fora[i]=1; });
+  } else {
+    /* Nao ha lista solta na direita. Duas saidas, e a diferenca e a fala:
+       se a fala ja nomeia os acordes, a lista da esquerda some; se nao
+       nomeia, ela fica — mas no ALTO da cena, nunca no meio da fala.
+       Era esse o estrago do "Sonho de amor": a lista caia entre "da musica
+       sonho de" e "amor?", partindo a frase no meio.    Dela, 17/12.    */
+    const fala = sc.text.filter(function(t,i){ return marcadas.indexOf(i)<0; })
+                        .join(' ').split(MARCA_ESQ).join(' ');
+    marcadas.forEach(function(i){ fora[i]=1; });
+    if(!falaNomeia(acordesDe(esq),fala)) subir=esq.join(' ');
+  }
+
+  sc.text=sc.text.filter(function(t,i){ return !fora[i]; });
+  if(subir)sc.text.unshift(subir);
 }
 /* ordena pela ordem oficial; tipos ausentes simplesmente não aparecem */
 /* ---- cenas avulsas ----
@@ -5519,6 +5617,34 @@ function carregarPdfJs(){
   return pdfjsCarregando;
 }
 /* remonta as linhas do PDF pela posicao vertical dos pedacos de texto */
+/* O roteiro vem em DUAS COLUNAS. A estreita, a esquerda, tem o rotulo da
+   cena, o BPM, a Retranca — e, nas cenas de ACORDES, a lista de acordes.
+   A fala fica na coluna larga da direita.
+
+   Como as duas dividem a mesma linha fisica do PDF, o leitor grudava uma
+   na outra e a lista de acordes aparecia no meio da fala:
+
+       "D F° Em Em7(5-) refrão."     <- a lista colou no fim da frase
+
+   Aqui a lista sai numa linha so dela, marcada com \u0001 para o parse
+   saber que veio da esquerda e poder escolher entre ela e a da direita.
+   Rotulo de cena e linha de cabecalho continuam grudados como sempre —
+   quem separa aqueles e o normLabel, e mexer nisso quebraria a leitura
+   do Nome, do Tipo e do Produto.                        Dela, 17/12.  */
+const MARCA_ESQ='\u0001';
+function ehRotuloOuCabecalho(s){
+  return /^(TOCA\s+SOLO|LOC|TOCA|RITMO|ACORDES?|TAB|DEDIL(?:HADO)?)\b/i.test(s)
+      || /^(Produto|Nome|Tipo|Apresentador|Bpm|Data|Retranca)\s*:/i.test(s)
+      || /^ROTEIRO\s+D[OEA]\b/i.test(s);
+}
+function juntarPartes(partes){
+  let txt='', fim=null;
+  partes.forEach(function(o){
+    if(fim!==null && o.x-fim>1 && !/\s$/.test(txt) && !/^\s/.test(o.s)) txt+=' ';
+    txt+=o.s; fim=o.x+o.w;
+  });
+  return txt.replace(/\s+/g,' ').trim();
+}
 function linhasDaPagina(itens){
   const grupos=[];
   itens.forEach(function(i){
@@ -5529,16 +5655,32 @@ function linhasDaPagina(itens){
     if(!g){ g={y:y,partes:[]}; grupos.push(g); }
     g.partes.push({x:i.transform[4],s:i.str,w:i.width||0});
   });
+
+  /* o x mais repetido e o comeco da coluna da fala: a maioria das linhas
+     da pagina e fala. O que estiver bem a esquerda dele e a coluna
+     estreita. Pagina de uma coluna so: nada cai a esquerda e nada muda. */
+  const conta={};
+  itens.forEach(function(i){
+    if(i.str && i.str.trim()){ const x=Math.round(i.transform[4]); conta[x]=(conta[x]||0)+1; }
+  });
+  let xDir=0, mais=-1;
+  for(const k in conta) if(conta[k]>mais){ mais=conta[k]; xDir=+k; }
+  const corte=xDir-20;
+
   grupos.sort(function(a,b){ return b.y-a.y; });            /* topo primeiro */
   const linhas=grupos.map(function(g){
     g.partes.sort(function(a,b){ return a.x-b.x; });
-    let txt='', fim=null;
-    g.partes.forEach(function(o){
-      if(fim!==null && o.x-fim>1 && !/\s$/.test(txt) && !/^\s/.test(o.s)) txt+=' ';
-      txt+=o.s; fim=o.x+o.w;
-    });
-    return {y:g.y,texto:txt.replace(/\s+/g,' ').trim()};
+    const esq=g.partes.filter(function(o){ return o.x<corte; });
+    const dir=g.partes.filter(function(o){ return o.x>=corte; });
+    const tEsq=juntarPartes(esq), tDir=juntarPartes(dir);
+
+    /* so separa quando a esquerda NAO e rotulo nem cabecalho: ai ela e a
+       lista de acordes, e e ela que estava sujando a fala               */
+    if(tEsq && !ehRotuloOuCabecalho(tEsq))
+      return {y:g.y, textos: tDir ? [MARCA_ESQ+tEsq, tDir] : [MARCA_ESQ+tEsq]};
+    return {y:g.y, textos:[juntarPartes(g.partes)]};
   });
+
   /* espaco maior que o normal entre linhas = paragrafo */
   const saltos=[];
   for(let i=1;i<linhas.length;i++) saltos.push(linhas[i-1].y-linhas[i].y);
@@ -5547,7 +5689,7 @@ function linhasDaPagina(itens){
   const saida=[];
   linhas.forEach(function(l,i){
     if(i>0 && tipico>0 && (linhas[i-1].y-l.y)>tipico*1.6) saida.push('');
-    saida.push(l.texto);
+    l.textos.forEach(function(t){ saida.push(t); });
   });
   return saida;
 }
@@ -5632,11 +5774,37 @@ function versaoPeloInstrumento(versao,instrutor){
   return versao;
 }
 /* junta sem repetir: se o nome ja traz a versao, deixa como esta */
+/* A versao SEMPRE entre parenteses — no nome do fluxo e, por tabela, no
+   lancamento da diaria, que usa esse mesmo nome. Regra dela, 17/12.
+   O caso que faltava: quando o proprio "Nome:" do roteiro ja vinha com a
+   palavra solta ("Acai - Djavan Simplificada"), o nome saia assim mesmo,
+   sem parenteses — e era essa forma que ia parar nas duas planilhas. A
+   regra de desempate de 24/11 da a vitoria a quem tem parenteses, entao
+   a forma sem eles obrigava a correcao depois, na mao.                 */
 function nomeComVersao(nome,versao){
-  if(!nome||!versao)return nome||'';
-  const n=normalizaNome(nome);
-  if(/simplificad|complet|unic/.test(n))return nome;
-  return nome+' ('+versao+')';
+  if(!nome)return '';
+  var base=String(nome).trim();
+
+  /* ja esta entre parenteses: nao mexe */
+  if(/\((?:[^)]*\b)?(?:simplificad|complet|[uú]nic)/i.test(normalizaNome(base))
+     || /\([^)]*\)/.test(base) && /simplificad|complet|unic/.test(normalizaNome(base))) {
+    return base;
+  }
+
+  /* a palavra esta solta no fim do nome: poe entre parenteses */
+  var solta=base.match(/^(.*?)[\s\-–—,]*((?:vers[aã]o\s+)?[uú]nica|simplificada|completa)\s*$/i);
+  if(solta && solta[1].trim()){
+    var p=normalizaNome(solta[2]);
+    var bonita=/simplificad/.test(p)?'Simplificada'
+              :/complet/.test(p)   ?'Completa'
+                                   :'Versão Única';
+    return solta[1].trim()+' ('+bonita+')';
+  }
+
+  /* o nome nao diz a versao: usa a que veio do "Tipo:", se houver */
+  if(!versao)return base;
+  if(/simplificad|complet|unic/.test(normalizaNome(base)))return base;
+  return base+' ('+versao+')';
 }
 function msgPdf(tipo,txt){
   const el=document.getElementById('pdfStatus');
@@ -5731,7 +5899,7 @@ const TIPOS_EDITORIAIS=['Desafio','Review','Editorial'];
 const TIPOS_FORA_DO_SPRINT=['Insert'];
 const INSTRUMENTOS=['','Guitarra','Violão','Teclado','Outro'];
 const ESTUDIOS=['','A','B','C'];
-const VIOLAO_ACO=['RX 320','RX 220'];
+const VIOLAO_ACO=['RX 320','RX 220','Martin DX 2'];   /* Martin entrou em 17/12 */
 const VIOLAO_NYLON=['RX 210','RX 216','RX 515','RX 621'];
 const GUITARRA_PHX=['Les Paul AC-1 vermelha','TL2-ALV vermelha','ST-2 creme','ST-2 azul','STH ALV preta'];
 /* Os instrumentos do estudio, por familia. A coluna "Guitarra / violao" da
