@@ -5810,6 +5810,151 @@ function msgPdf(tipo,txt){
   const el=document.getElementById('pdfStatus');
   if(el)el.innerHTML='<div class="status '+tipo+'">'+escapeHtml(txt)+'</div>';
 }
+/* ---- o artista que falta no nome da aula ----------------------------
+   "Sonho de amor" nao diz de quem e, mas a LOC diz: "...da musica Sonho de
+   amor da dupla Zeze di Camargo e Luciano". Entao o artista entra no nome,
+   no padrao dela: Musica - Artista (Versao).              Dela, 17/12.
+
+   A trava: so aceito quando a frase APRESENTA o artista. Nunca deduzo de
+   fora do roteiro — no "Pontes Indestrutiveis" o Charlie Brown Jr. nao
+   aparece uma vez sequer, e nome de aula alimenta a vassoura: nome errado
+   apaga bruto contra o video errado. Sem frase que apresente, fica em
+   branco e ela escreve.                                                */
+var APRESENTA_ARTISTA=[
+  /\b(?:interpretad|cantad|gravad|regravad)[ao]s?\s+(?:por|pel[oa]s?)\s+/gi,
+  /\bna\s+voz\s+d[eoa]s?\s+/gi,
+  /\bd[ao]s?\s+(?:dupla|banda|grupo|trio|cantor|cantora)\s+/gi
+];
+var NAO_E_ARTISTA=/\b(?:que|voc[eê]|vc|aula|v[ií]deo|cifra|link|descri[cç][aã]o|hoje|m[uú]sica|gente|galera|turma|ritmo|acorde)\b/i;
+/* O nome acaba antes da ponta solta da frase. Sem isto, "gravada por Luiz
+   Gonzaga em 1947" virava "Luiz Gonzaga em 1947": nem sempre vem uma
+   virgula ou um ponto para fechar. Continua o nome quem comeca com
+   maiuscula, mais as ligacoes que moram DENTRO de nome proprio.        */
+var LIGA_NOME=/^(?:d[aeio]s?|e|y|van|von|la|le|del|dos|das)$/;
+function cortaNoNome(t){
+  var p=t.split(' '), fim=0;
+  for(var i=0;i<p.length;i++){
+    if(/^[A-ZÀ-Ý]/.test(p[i])){ fim=i+1; continue; }
+    if(LIGA_NOME.test(p[i]) && fim>0)continue;        /* "di", "e" no meio */
+    break;
+  }
+  return p.slice(0,fim).join(' ');
+}
+function limpaArtista(s){
+  var t=String(s||'').replace(/\s+/g,' ').trim()
+        .replace(/^[,;:\-–—\s]+/,'').replace(/[,;:\-–—\s]+$/,'');
+  t=cortaNoNome(t);
+  if(!/^[A-ZÀ-Ý]/.test(t))return '';          /* nome proprio comeca com maiuscula */
+  if(t.length<2||t.length>45)return '';
+  if(t.split(' ').length>7)return '';
+  if(NAO_E_ARTISTA.test(t))return '';
+  return t;
+}
+function artistaDasLocs(textoLoc,nomeBase){
+  var acha=function(re){
+    re.lastIndex=0; var m;
+    while((m=re.exec(textoLoc))){
+      var resto=textoLoc.slice(re.lastIndex);
+      var fim=resto.search(/[.,;:!?\n]/);
+      var cand=limpaArtista(fim<0?resto:resto.slice(0,fim));
+      if(cand)return cand;
+    }
+    return '';
+  };
+  /* "cantada por X" vem antes de "da dupla X": na Cifra a aula e do
+     interprete, e o roteiro as vezes cita o compositor na mesma frase. */
+  for(var i=0;i<APRESENTA_ARTISTA.length;i++){
+    var a=acha(APRESENTA_ARTISTA[i]); if(a)return a;
+  }
+  if(nomeBase){                               /* ultima tentativa: colado no nome */
+    var esc=nomeBase.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    var a2=acha(new RegExp(esc+'\\s*,?\\s+d[aeo]s?\\s+','gi'));
+    if(a2)return a2;
+  }
+  return '';
+}
+function normArt(s){
+  return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+}
+function comArtista(nome,textoLoc){
+  if(!nome)return nome;
+  var mv=String(nome).match(/^(.*?)(\s*\([^)]*\))\s*$/);   /* a versao fica por ultimo */
+  var base=(mv?mv[1]:nome).trim(), versao=mv?mv[2]:'';
+  if(/\s[-–—]\s/.test(base)||/[-–—]\s*[A-ZÀ-Ý]/.test(base))return nome;  /* ja tem artista */
+  var art=artistaDasLocs(textoLoc||'',base);
+  if(!art)return nome;
+  if(normArt(base).indexOf(normArt(art))>=0)return nome;   /* ja estava la, de outro jeito */
+  return base+' - '+art+versao;
+}
+/* ---- a grafia mais completa ganha ----------------------------------
+   O mesmo artista vem escrito de dois jeitos em roteiros diferentes: o
+   SIMPLIFICADA do Sonho de amor escreve "Zeze di Camargo", o COMPLETA
+   escreve "Zeze\u0301". O site nao tem como adivinhar o acento sozinho, mas
+   ele JA VIU a forma boa quando leu o outro roteiro — entao guarda as
+   grafias que passaram por aqui e usa sempre a mais completa.
+
+   O criterio e o mesmo que ela deu para a planilha em 24/11: mais acentos
+   ganha; empatando, a mais comprida. A chave ignora acento, caixa e
+   pontuacao, entao "Acai- Djavan" e "Acai - Djavan" sao a mesma aula e
+   convergem para a que tem o espaco.
+
+   A VERSAO fica de fora da chave e volta no fim: "Skyfall - Adele" e
+   "Skyfall - Adele (Completa)" continuam sendo duas aulas, como ela
+   travou em 24/11.                                        Dela, 17/12. */
+var CHAVE_GRAFIAS='grafias-gerador-tp';
+function chaveGrafia(s){
+  return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+         .toLowerCase().replace(/[^a-z0-9]+/g,'');
+}
+function contaAcentos(s){
+  var m=String(s||'').normalize('NFD').match(/[\u0300-\u036f]/g);
+  return m?m.length:0;
+}
+function melhorGrafia(a,b){
+  if(!a)return b||''; if(!b)return a;
+  var aa=contaAcentos(a), ab=contaAcentos(b);
+  if(aa!==ab)return aa>ab?a:b;
+  if(a.length!==b.length)return a.length>b.length?a:b;
+  return a;
+}
+function lerGrafias(){
+  try{ return JSON.parse(localStorage.getItem(CHAVE_GRAFIAS)||'{}')||{}; }
+  catch(e){ return {}; }
+}
+var VERSOES_CERTAS={'completa':'Completa','simplificada':'Simplificada',
+                    'versaounica':'Versão Única'};
+/* Musica e artista sao guardados SEPARADOS, cada um com a sua chave: o
+   mesmo artista aparece em varias musicas, e assim "Chitaozinho e
+   Xororo" numa aula ja conserta a outra. O corte e no primeiro
+   travessao, que e o padrao dela: Musica - Artista.                   */
+function partirNome(nome){
+  var t=String(nome==null?'':nome).trim(), versao='';
+  var mv=t.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+  if(mv){ t=mv[1].trim(); versao=mv[2].trim(); }
+  /* o travessao que separa artista tem ESPACO depois. Sem essa exigencia,
+     "Bem-te-vi - Alguem" virava musica "Bem" e artista "te-vi - Alguem". */
+  var m=t.match(/^(.*?)\s*[-–—]\s+(.*)$/);
+  if(!m||!m[1].trim()||!m[2].trim())return {musica:t,artista:'',versao:versao};
+  return {musica:m[1].trim(),artista:m[2].trim(),versao:versao};
+}
+function grafiaCompleta(nome){
+  if(!nome)return nome;
+  var p=partirNome(nome);
+  if(!p.musica)return nome;
+  var tab=lerGrafias(), mexeu=false;
+  var puxa=function(tipo,pedaco){
+    var k=tipo+':'+chaveGrafia(pedaco);
+    if(!chaveGrafia(pedaco))return pedaco;
+    var boa=melhorGrafia(tab[k],pedaco);
+    if(boa!==tab[k]){ tab[k]=boa; mexeu=true; }
+    return boa;
+  };
+  var musica =puxa('m',p.musica);
+  var artista=p.artista?puxa('a',p.artista):'';
+  var versao =p.versao?(VERSOES_CERTAS[chaveGrafia(p.versao)]||p.versao):'';
+  if(mexeu){ try{ localStorage.setItem(CHAVE_GRAFIAS,JSON.stringify(tab)); }catch(e){} }
+  return musica+(artista?' - '+artista:'')+(versao?' ('+versao+')':'');
+}
 function carregarTextoRoteiro(texto,nome){
   setInput(texto);
   if(nome){
@@ -5839,8 +5984,11 @@ async function lerPdfEMontar(file){
      versao entra no nome, entao ler o apresentador primeiro            */
   instrutorDoPdf=instrutorPeloNome(apresentadorDoRoteiro(texto));   /* a linha do apresentador sai do campo */
   versaoDoPdf=versaoPeloInstrumento(versaoDoRoteiro(texto),instrutorDoPdf);
-  const nome=nomeComVersao(nomeDoRoteiro(texto),versaoDoPdf);
-  carregarTextoRoteiro(roteiroLimpo(parse(texto)),nome);   /* so cenas e falas vao pro campo */
+  const cenas=parse(texto);                                /* parse nao mexe em nada: da pra reaproveitar */
+  const textoLoc=cenas.filter(function(s){ return s.type==='LOC'; })
+                      .map(function(s){ return (s.text||[]).join(' '); }).join('\n');
+  const nome=grafiaCompleta(comArtista(nomeComVersao(nomeDoRoteiro(texto),versaoDoPdf),textoLoc));
+  carregarTextoRoteiro(roteiroLimpo(cenas),nome);          /* so cenas e falas vao pro campo */
   if(instrutorDoPdf){ FLUXO.instrutor=instrutorDoPdf; const sel=document.getElementById('fxInstrutor');
     if(sel)sel.value=instrutorDoPdf; aplicarInstrumentoPadrao(); salvarFluxoLocal(); }
   /* o "Produto:" do roteiro cai sozinho no campo PRODUTO do fluxo */
