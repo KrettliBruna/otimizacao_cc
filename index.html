@@ -3787,7 +3787,11 @@ function parse(raw){
   let atual=null;
   let secao=null;
   let pular=false;
-  lines.forEach(rawLine=>{
+  lines.forEach(rawLineBruta=>{
+    /* a marca de "isto e fala, nao rotulo" e consumida aqui e nao segue
+       adiante: dali em diante a linha e uma linha de fala como as outras */
+    const ehFala=rawLineBruta.indexOf(MARCA_FALA)>=0;
+    const rawLine=ehFala?rawLineBruta.split(MARCA_FALA).join(''):rawLineBruta;
     const l=rawLine.trim();
     const mSec=l.match(/^ROTEIRO\s+DO\s+(.+)$/i);
     if(mSec){
@@ -3800,7 +3804,7 @@ function parse(raw){
       atual=null; return;                        /* comeca outro roteiro */
     }
     if(pular)return;
-    const n=normLabel(l);                       /* rotulo de cena tem prioridade sobre o filtro */
+    const n=ehFala?null:normLabel(l);           /* rotulo de cena tem prioridade sobre o filtro */
     if(!n && l!=='' && linhaIgnorada(l))return;
     if(n){
       /* "TAB 01 Ensinando Guitarra Base - 50 BPM": o titulo da tablatura e metadado */
@@ -5632,6 +5636,26 @@ function carregarPdfJs(){
    quem separa aqueles e o normLabel, e mexer nisso quebraria a leitura
    do Nome, do Tipo e do Produto.                        Dela, 17/12.  */
 const MARCA_ESQ='\u0001';
+/* ===== a palavra de cena que e FALA, nao rotulo ==========================
+   Bug dela, 21/12, no roteiro da Estrela. A frase da LOC terminava com a
+   palavra sozinha numa linha:
+
+       Aqui o dedilhado continua o mesmo, mas voce precisa desses novos
+       acordes                      <-- fim da frase, na coluna da FALA
+       C Bb A Dm/F
+
+   O leitor via uma linha escrita so "acordes" e abria uma CENA ali. Tres
+   estragos de uma vez: a palavra sumia da fala (e fala nunca se perde),
+   nascia um "<> ACORDES" sem numero, e a cena quebrava em duas — o que
+   fazia a lista de acordes ser comparada com a metade errada da fala e
+   acabar no alto da cena, em vez de depois da frase.
+
+   Rotulo de cena mora na coluna estreita da ESQUERDA. Uma palavra solta
+   que esta na coluna da fala nao e rotulo, e fim de frase. So vale quando
+   a pagina tem mesmo duas colunas: numa pagina de coluna unica tudo cai a
+   direita do corte, inclusive os rotulos de verdade.                     */
+const MARCA_FALA='\u0002';
+const PALAVRA_DE_CENA_SOLTA=/^(TOCA\s+SOLO|LOC|TOCA|RITMO|ACORDES?|TAB|DEDIL(?:HADO)?)$/i;
 function ehRotuloOuCabecalho(s){
   return /^(TOCA\s+SOLO|LOC|TOCA|RITMO|ACORDES?|TAB|DEDIL(?:HADO)?)\b/i.test(s)
       || /^(Produto|Nome|Tipo|Apresentador|Bpm|Data|Retranca)\s*:/i.test(s)
@@ -5668,6 +5692,12 @@ function linhasDaPagina(itens){
   const corte=xDir-20;
 
   grupos.sort(function(a,b){ return b.y-a.y; });            /* topo primeiro */
+  /* a pagina tem mesmo duas colunas? numa de coluna unica o x mais
+     repetido e a propria margem esquerda, entao NADA fica a esquerda do
+     corte — e ai um rotulo de verdade tambem cairia na "coluna da fala" */
+  const duasColunas=grupos.some(function(g){
+    return g.partes.some(function(o){ return o.x<corte && String(o.s).trim(); });
+  });
   const linhas=grupos.map(function(g){
     g.partes.sort(function(a,b){ return a.x-b.x; });
     const esq=g.partes.filter(function(o){ return o.x<corte; });
@@ -5678,7 +5708,12 @@ function linhasDaPagina(itens){
        lista de acordes, e e ela que estava sujando a fala               */
     if(tEsq && !ehRotuloOuCabecalho(tEsq))
       return {y:g.y, textos: tDir ? [MARCA_ESQ+tEsq, tDir] : [MARCA_ESQ+tEsq]};
-    return {y:g.y, textos:[juntarPartes(g.partes)]};
+    const tudo=juntarPartes(g.partes);
+    /* palavra de cena sozinha, sem numero, e so na coluna da fala:
+       e fim de frase, nao rotulo. Marcada para o parse nao abrir cena. */
+    if(duasColunas && !tEsq && PALAVRA_DE_CENA_SOLTA.test(tudo.trim()))
+      return {y:g.y, textos:[MARCA_FALA+tudo]};
+    return {y:g.y, textos:[tudo]};
   });
 
   /* espaco maior que o normal entre linhas = paragrafo */
@@ -5866,10 +5901,51 @@ function artistaDasLocs(textoLoc,nomeBase){
   for(var i=0;i<APRESENTA_ARTISTA.length;i++){
     var a=acha(APRESENTA_ARTISTA[i]); if(a)return a;
   }
-  if(nomeBase){                               /* ultima tentativa: colado no nome */
-    var esc=nomeBase.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-    var a2=acha(new RegExp(esc+'\\s*,?\\s+d[aeo]s?\\s+','gi'));
-    if(a2)return a2;
+  var a2=artistaColadoNoNome(textoLoc,nomeBase);   /* ultima tentativa */
+  if(a2)return a2;
+  return '';
+}
+
+/* O roteiro escreve o nome da musica de um jeito no "Nome:" e de outro na
+   fala. No Knockin' On Heavens Door o cabecalho traz "Heavens Door" e a
+   LOC traz "Heaven's Door": um apostrofo de diferenca, e a ancora no nome
+   nao achava nada. Entao a procura e feita no texto NORMALIZADO — sem
+   acento, sem apostrofo, sem pontuacao e sem caixa —, guardando de onde
+   cada letra veio para poder voltar ao texto de verdade.    Dela, 17/12.
+
+   O apostrofo SOME em vez de virar espaco: "Heaven's" tem que virar
+   "heavens", nao "heaven s".                                           */
+function mapaNormal(txt){
+  var s='', pos=[], t=String(txt||'');
+  for(var i=0;i<t.length;i++){
+    var c=t[i].normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+    if(/^[a-z0-9]$/.test(c)){ s+=c; pos.push(i); }
+    else if(/['\u2018\u2019\u00b4`]/.test(t[i])){ /* apostrofo: nao vira nada */ }
+    else if(s && s.charAt(s.length-1)!==' '){ s+=' '; pos.push(i); }
+  }
+  return {s:s,pos:pos};
+}
+/* "...Knockin' On Heaven's Door, do Guns N' Roses." — o que vem logo
+   depois do nome da musica, apresentado por "de/do/da".
+   Fica DEPOIS das outras formas de proposito: a frase seguinte diz "A
+   musica e do Bob Dylan", e quem assina a gravacao e o Guns. Pegando o
+   que esta colado no titulo, o interprete ganha do compositor.        */
+function artistaColadoNoNome(textoLoc,nomeBase){
+  if(!nomeBase)return '';
+  var L=mapaNormal(textoLoc), N=mapaNormal(nomeBase);
+  if(!N.s||N.s.length<4)return '';
+  var de=0, i;
+  while((i=L.s.indexOf(N.s,de))>=0){
+    de=i+1;
+    var fimNorm=i+N.s.length-1;
+    if(fimNorm>=L.pos.length)break;
+    var resto=String(textoLoc).slice(L.pos[fimNorm]+1);
+    var m=resto.match(/^\s*,?\s*(?:d[aeo]s?)\s+/i);
+    if(!m)continue;
+    var sobra=resto.slice(m[0].length);
+    var corte=sobra.search(/[.,;:!?\n]/);
+    var cand=limpaArtista(corte<0?sobra:sobra.slice(0,corte));
+    if(cand)return cand;
   }
   return '';
 }
@@ -5998,6 +6074,9 @@ async function lerPdfEMontar(file){
     const selP=document.getElementById('fxTipo');
     if(selP)selP.value=produto;
     aplicarTipoSemRoteiro();                /* o produto manda na caixa de cenas */
+    /* aqui o nome do video ja foi preenchido (carregarTextoRoteiro, acima),
+       entao da pra marcar. A funcao nao repete a marca se ela ja estiver la. */
+    if(typeof aplicarMarcaWorkout==='function')aplicarMarcaWorkout();
     salvarFluxoLocal();
   }
   const secoes=(STATE.secoes||[]);
@@ -6039,7 +6118,11 @@ function ligarZonaPdf(){
 const INSTRUTORES=['','Vaz','Caico','Vini','Noel','Fof\u00e3o','Tarsius','V\u00e1rios'];
 /* instrutor que toca sempre o mesmo instrumento */
 const INSTRUMENTO_PADRAO={'Vini':'Guitarra','Tarsius':'Guitarra','Fof\u00e3o':'Viol\u00e3o','Vaz':'Viol\u00e3o','Caico':'Viol\u00e3o'};
-const TIPOS=['','Vídeo aula','Desafio','Review','Editorial','Academy','Insert'];
+/* Workout entrou em 18/12, a pedido dela. So no menu: nao entrou em
+   TIPOS_SEM_ROTEIRO (entao nao ganha a caixa "escreva quantas de cada"),
+   cai na aba Youtube da Offload como qualquer produto que nao e Academy,
+   e vai pro sprint como "workout" (ver tipoNoSprint).                  */
+const TIPOS=['','Vídeo aula','Desafio','Review','Editorial','Academy','Workout','Insert'];
 /* Nestes a gravacao costuma nao ter roteiro: as cenas entram uma a uma */
 const TIPOS_SEM_ROTEIRO=['Desafio','Review','Editorial','Insert'];
 const TIPOS_EDITORIAIS=['Desafio','Review','Editorial'];
@@ -6149,6 +6232,13 @@ function sincronizarChaveFluxo(){
   normalizarFluxo();
   repintarFluxo();
   salvarFluxoLocal();
+  /* BUG dela, 21/12: a lista de aulas do lancamento vinha com a aula
+     ANTERIOR, e em todas as aulas seguintes. O ABA_NA_MAO/AULAS_NA_MAO
+     marca "ela mexeu nisso na mao" e so era desligado uma vez, na abertura
+     da pagina — entao bastava mexer na caixa UMA vez, numa aula qualquer,
+     e dali em diante o bloco nunca mais se atualizava. Mexer na mao vale
+     para AQUELA aula, nao para a sessao inteira: trocar de aula zera.   */
+  if(typeof renderLancar==='function')renderLancar(true);
 }
 /* redesenha a aba inteira com o FLUXO atual */
 function repintarFluxo(){
@@ -6172,6 +6262,15 @@ function repintarFluxo(){
   renderDiarias(); renderFluxoCenas(); renderArquivos();
   if(typeof renderMicro==='function')renderMicro();
   if(typeof aplicarModelo==='function')aplicarModelo();
+  /* BUG dela, 21/12: "a caixa de escrever quantas cenas de cada nao
+     aparece no iPad nem no iPhone". Nao era o aparelho — era o CAMINHO.
+     A caixa nasce escondida no HTML e quem a mostra e o aplicarTipoSemRoteiro,
+     chamado so ao LER O PDF do roteiro e ao trocar o PRODUTO na mao. No
+     computador ela quase sempre sobe o roteiro, entao a caixa aparecia; no
+     iPad e no iPhone ela abre o fluxo pronto pelo "Abrir fluxo do iCloud",
+     que passa por aqui e nunca reaplicava a regra. Vale tambem para trocar
+     de aula e para recarregar a pagina, no computador inclusive.         */
+  if(typeof aplicarTipoSemRoteiro==='function')aplicarTipoSemRoteiro();
 }
 function opcoes(sel,lista,valor){
   sel.innerHTML=lista.map(function(o){
@@ -6193,13 +6292,52 @@ function instrutorPeloNome(nome){
   if(/vinicius|vinicio/.test(n))return 'Vini';
   return '';
 }
+/* ================= a marca do workout =================================
+   Dela, 18/12. Escolher PRODUTO = Workout escreve "WORKOUT: " na frente do
+   NOME DO VIDEO (fxTitulo), e ela completa o resto.
+
+   Por que isso existe: a vassoura de brutos so reconhece workout pela
+   PALAVRA escrita na celula de aulas da Offload (BLOQUEIO = /workout/i, ou
+   uma linha so com "Workout"/"workouts:" como cabecalho). O campo PRODUTO
+   nao chega la: quem chega e o fxTitulo, por aulasDoFluxo(). Sem a palavra,
+   a vassoura veria uma aula comum e poderia LIBERAR o bruto de um workout —
+   que vai pro site e nunca foi publicado. Ate 18/12 ela escrevia a palavra
+   a mao, de seis formas diferentes.
+
+   Mexe SO no fxTitulo, nunca no nomeAula da aba TP: aquele e a chave do
+   fluxo guardado (chaveFluxo), e mexer nele trocaria de fluxo no meio.   */
+const MARCA_WORKOUT='WORKOUT: ';
+const TEM_MARCA_W=/^\s*workouts?\s*:\s*/i;    /* aceita o que ela ja escreve a mao */
+function aplicarMarcaWorkout(){
+  const el=document.getElementById('fxTitulo');
+  if(!el)return;
+  const atual=el.value;
+  const ehW=(FLUXO.tipo||'')==='Workout';
+  let novo;
+  if(ehW){
+    /* ja tem a marca (dela ou minha)? nao escrevo duas vezes */
+    novo = TEM_MARCA_W.test(atual) ? atual : MARCA_WORKOUT+atual;
+  }else{
+    /* saiu do Workout: tiro so a marca do comeco, o resto do nome fica */
+    novo = atual.replace(TEM_MARCA_W,'');
+  }
+  if(novo===atual)return;
+  el.value=novo; FLUXO.titulo=novo;
+  /* o cursor vai pro fim, que e onde ela vai digitar o resto */
+  if(ehW && document.activeElement!==el){ try{ el.setSelectionRange(novo.length,novo.length); }catch(e){} }
+}
 function ligarCampo(id,chave){
   const el=document.getElementById(id);
   if(!el)return;
   const guardar=function(){
-    FLUXO[chave]=el.value; salvarFluxoLocal();
-    /* trocar o tipo decide se da para criar cena a mao */
-    if(chave==='tipo' && typeof aplicarTipoSemRoteiro==='function')aplicarTipoSemRoteiro();
+    FLUXO[chave]=el.value;
+    /* trocar o tipo decide se da para criar cena a mao, e poe ou tira a
+       marca do workout no nome do video                                 */
+    if(chave==='tipo'){
+      if(typeof aplicarMarcaWorkout==='function')aplicarMarcaWorkout();
+      if(typeof aplicarTipoSemRoteiro==='function')aplicarTipoSemRoteiro();
+    }
+    salvarFluxoLocal();
     /* data, tipo, titulo e instrutor sao o que vai para as planilhas */
     if(typeof renderLancar==='function')renderLancar();
   };
@@ -6880,7 +7018,7 @@ function renderMicro(){
     tr.dataset.linha=String(i);
     tr.innerHTML='<td class="cena"><span class="fx-cena-nome">'+escapeHtml(rotuloMicro(i))+'</span>'
       +'<button type="button" class="fx-x nao-no-pdf" title="tirar esta aula">×</button></td>'
-      +'<td><input type="text" class="fx-take" data-campo="takes" value="'+escapeHtml(d.takes)+'"></td>'
+      +'<td><input type="text" class="fx-take" inputmode="decimal" data-campo="takes" value="'+escapeHtml(d.takes)+'"></td>'
       +'<td><textarea class="fx-musica" rows="1" data-campo="musica">'+escapeHtml(d.musica)+'</textarea></td>'
       +'<td><div class="fx-ref" tabindex="0" title="Cole com Ctrl+V ou arraste a imagem"></div></td>'
       /* fundo e recorte sao escritos a mao e podem ter varias linhas:
@@ -6915,6 +7053,7 @@ function renderMicro(){
           agruparPorFundo();
         });
     });
+    ligarCampoTake(tr.querySelector('input.fx-take'));
     montarEscolhaInstrumento(tr.querySelector('.fx-escolhainst'),d,
                              tr.querySelector('input[data-campo="inst"]'));
     montarEscolhas(tr.querySelector('.fx-celfundo'),d,'fundo',
@@ -7025,7 +7164,7 @@ function renderFluxoCenas(){
          separador. Como essa tecla e ponto ou virgula conforme o idioma do
          aparelho, o ponto e trocado por virgula na hora de digitar.      */
       +'<td><input type="text" class="fx-cam" inputmode="decimal" maxlength="11" value="'+escapeHtml(d.cam||'')+'"></td>'
-      +'<td><input type="text" value="'+escapeHtml(d.takes||'')+'"></td>'
+      +'<td><input type="text" class="fx-takes" inputmode="decimal" value="'+escapeHtml(d.takes||'')+'"></td>'
       +(temColunaData()?'<td><input type="text" class="fx-datacena" placeholder="__/__/____" value="'+escapeHtml(d.dataGrav||'')+'"></td>':'')
       +'<td><input type="text" value="'+escapeHtml(d.obs||'')+'"></td>';
     const tdD=tr.querySelector('.diaria');
@@ -7099,10 +7238,11 @@ function renderFluxoCenas(){
         /* cam e data de gravacao seguem a mesma regra: digitar na primeira linha
            da cena refaz o grupo inteiro; no meio, mexe so naquela linha */
         if(campo==='cam' && primeiraDoGrupo(i))espalharCam(i);
-        if(campo==='dataGrav' && primeiraDoGrupo(i))espalharDataCena(i);
+        if(campo==='dataGrav' && primeiraDoGrupoData(i))espalharDataCena(i);
         salvarFluxoLocal();
       });
     });
+    ligarCampoTake(tr.querySelector('.fx-takes'));
     const dtCena=tr.querySelector('.fx-datacena');
     if(dtCena){
       dtCena.addEventListener('blur',function(){
@@ -7133,7 +7273,63 @@ function aplicarDiaria(indice,valor){
   salvarFluxoLocal();
   renderFluxoCenas();
 }
+/* ===== o grupo da CAM =====================================================
+   Regra dela, 21/12. A tabela sai ordenada por tipo: primeiro as LOC,
+   depois as ACORDES, e depois TODO o resto (DEDIL, RITMO, TAB, TOCA,
+   TOCA SOLO). Nas palavras dela: "a camera que eu colocar na cena depois
+   de acordes vai pro resto das outras cenas".
+
+   Entao, para a CAM, o resto e UM grupo so: escrever a camera na primeira
+   cena depois do bloco de ACORDES preenche TODAS as de baixo, atravessando
+   a troca de tipo. LOC e ACORDES continuam cada um no seu grupo, porque
+   costumam ser camera diferente.
+
+   A secao (roteiro do YouTube x roteiro do site) continua separando: o
+   Pontes Indestrutiveis tem dois roteiros no mesmo PDF, e a camera de um
+   nao tem nada a ver com a do outro.                                     */
+/* ===== o take ============================================================
+   Regra dela, 21/12, dois pedidos que andam juntos:
+   - teclado so de numero e virgula, no take e na CAM (inputmode decimal)
+   - "espaco entre um take e outro. Ex: 10 + 11 e nao 10+11"
+
+   Como no teclado de numeros do iPhone e do iPad nao existe a tecla "+",
+   a tecla de separador (virgula, ou ponto conforme o idioma) e que vira
+   o " + ". Ela escreve 10,11 no iPad e 10+11 no computador; sai
+   "10 + 11" dos dois jeitos.
+
+   Isso acontece ao SAIR do campo, nao enquanto digita: arrumar no meio da
+   digitacao mexeria com o cursor a cada tecla.                           */
+function arrumarTakes(s){
+  var t=String(s==null?'':s);
+  if(!/[,.+]/.test(t))return t.trim();
+  return t.replace(/\s*[,.+]\s*/g,' + ').replace(/\s+/g,' ').trim();
+}
+function ligarCampoTake(el){
+  if(!el || el.__takeLigado)return;
+  el.__takeLigado=true;
+  el.addEventListener('blur',function(){
+    var novo=arrumarTakes(el.value);
+    if(novo===el.value)return;
+    el.value=novo;
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+}
+function grupoCam(sc){
+  const t=(sc&&sc.type)||'';
+  return (t==='LOC'||t==='ACORDES') ? t : 'RESTO';
+}
+function mesmoGrupoCam(a,b){
+  return !!a && !!b && a.secao===b.secao && grupoCam(a)===grupoCam(b);
+}
 function primeiraDoGrupo(i){
+  const cenas=(STATE.flux||[]);
+  if(i<=0)return true;
+  return !mesmoGrupoCam(cenas[i-1],cenas[i]);
+}
+/* a data de gravacao continua com a regra antiga, tipo por tipo: ela pediu
+   a mudanca so para a CAM, e trocar as duas sem pedido e mexer no que ja
+   funciona                                                              */
+function primeiraDoGrupoData(i){
   const cenas=(STATE.flux||[]);
   if(i<=0)return true;
   const a=cenas[i-1], b=cenas[i];
@@ -7149,7 +7345,7 @@ function espalharCam(indice){
   const valor=FLUXO.cenas[chaveCena(base,indice)].cam;
   for(let j=indice+1;j<cenas.length;j++){
     const sc=cenas[j];
-    if(sc.type!==base.type || sc.secao!==base.secao)break;   /* so o resto do mesmo grupo */
+    if(!mesmoGrupoCam(base,sc))break;      /* so o resto do mesmo grupo de CAM */
     const k=chaveCena(sc,j);
     if(!FLUXO.cenas[k])FLUXO.cenas[k]={cam:'',takes:'',obs:'',diaria:1};
     FLUXO.cenas[k].cam=valor;
@@ -7249,6 +7445,9 @@ function preencherFluxoDoRoteiro(){
   const bpm=bpmDoRoteiro();
   if(bpm.ensina && !FLUXO.bpmEnsina){ FLUXO.bpmEnsina=bpm.ensina; document.getElementById('fxBpmEnsina').value=bpm.ensina; }
   if(bpm.toca && !FLUXO.bpmToca){ FLUXO.bpmToca=bpm.toca; document.getElementById('fxBpmToca').value=bpm.toca; }
+  /* por ultimo, depois de o nome ja estar no campo: se o roteiro disse
+     "Produto: Workout", o nome do video ja nasce com a marca            */
+  if(typeof aplicarMarcaWorkout==='function')aplicarMarcaWorkout();
   salvarFluxoLocal();
 }
 let bpmDoPdf={ensina:'',toca:''};   /* lidos do PDF antes de o cabecalho ser descartado */
@@ -7406,6 +7605,7 @@ function tipoNoSprint(){
   if((FLUXO.modelo||'padrao')==='micro')return 'microaula';
   const t=FLUXO.tipo||'';
   if(t==='Vídeo aula')return 'videoaula';
+  if(t==='Workout')return 'workout';   /* dela, 18/12: separado no sprint */
   if(TIPOS_EDITORIAIS.indexOf(t)>=0)return 'editorial';
   return 'outro';
 }
