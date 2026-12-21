@@ -3835,7 +3835,35 @@ function parse(raw){
   scenes.forEach(function(s){            /* tira a marca de quem sobrou */
     s.text=s.text.map(function(t){ return t.split(MARCA_ESQ).join('').trim(); });
   });
+  scenes.forEach(colarPalavraDeCena);    /* fala que pareceria rotulo cola na linha de cima */
   return scenes;
+}
+/* ===== fala que pareceria rotulo ========================================
+   Continuacao do conserto de 21/12. Saber que "acordes" era fala, e nao
+   rotulo, vem da POSICAO no PDF — e essa informacao morre quando o texto
+   limpo vai para a caixa da aba TP. Acontece que o FLUXO le aquela caixa
+   de novo: o .tpp saia certo e a lista de cenas do fluxo criava a cena
+   fantasma assim mesmo. Valia tambem para roteiro colado a mao.
+
+   Em vez de carregar a marca adiante, tiro a ambiguidade do texto: uma
+   palavra de cena sozinha numa linha de fala COLA na linha de cima. Os
+   caracteres sao os mesmos — so o lugar da quebra muda —, entao a
+   conferencia continua batendo, e dali em diante nao ha o que confundir.
+
+   Nunca mexe na primeira linha da cena: ali uma palavra sozinha pode ser
+   mesmo um rotulo que o roteiro escreveu sem numero.                    */
+function colarPalavraDeCena(s){
+  if(!s || !s.text || s.text.length<2)return;
+  const saida=[];
+  s.text.forEach(function(t){
+    const anterior=saida.length?saida[saida.length-1]:'';
+    if(saida.length && anterior && PALAVRA_DE_CENA_SOLTA.test(String(t).trim())){
+      saida[saida.length-1]=anterior+' '+String(t).trim();
+      return;
+    }
+    saida.push(t);
+  });
+  s.text=saida;
 }
 
 /* ---- a lista de acordes ---------------------------------------------
@@ -4122,18 +4150,21 @@ function criarCenasPorQuantidade(){
 /* "+ uma cena" vale no padrao e no varias diarias tambem: as vezes o
    roteiro esquece uma TOCA e ela precisa acrescentar a mao. Pedido da
    Bru, 24/11.
-   Ja a caixa "escreva quantas de cada" continua so nos tipos que costumam
-   vir sem roteiro nenhum (Desafio, Review, Editorial, Insert): num roteiro
-   que veio inteiro ela so ocuparia espaco. */
+   A caixa "escreva quantas de cada" aparece em TODOS os produtos desde
+   21/12, a pedido dela. Ate entao era so nos que costumam vir sem roteiro
+   (Desafio, Review, Editorial, Insert), por uma regra dela de 26/11 — "na
+   video aula fica so o + uma cena, pra nao encher a tela de uma folha que
+   ja veio pronta". Ela mesma derrubou essa regra: usa a caixa tambem onde
+   o roteiro veio inteiro. Continua fora so da MICROAULA, que tem a caixa
+   de colar os nomes das musicas e nao usa cena nenhuma dessas.         */
 function aplicarTipoSemRoteiro(){
   const cx=document.getElementById('fxAvulsas');
   if(!cx)return;
   const vale=(FLUXO.modelo||'padrao')!=='micro';
   cx.style.display=vale?'':'none';
-  const semRoteiro=vale && TIPOS_SEM_ROTEIRO.indexOf(FLUXO.tipo||'')>=0;
   ['fxQuantasRot','fxQuantas','btnCriarCenas'].forEach(function(id){
     const e=document.getElementById(id);
-    if(e)e.style.display=semRoteiro?'':'none';
+    if(e)e.style.display=vale?'':'none';
   });
   /* com a tabela vazia, o aviso muda junto: e ele que ensina o caminho */
   if(!(STATE.flux||[]).length)repintarCenas();
@@ -6118,12 +6149,13 @@ function ligarZonaPdf(){
 const INSTRUTORES=['','Vaz','Caico','Vini','Noel','Fof\u00e3o','Tarsius','V\u00e1rios'];
 /* instrutor que toca sempre o mesmo instrumento */
 const INSTRUMENTO_PADRAO={'Vini':'Guitarra','Tarsius':'Guitarra','Fof\u00e3o':'Viol\u00e3o','Vaz':'Viol\u00e3o','Caico':'Viol\u00e3o'};
-/* Workout entrou em 18/12, a pedido dela. So no menu: nao entrou em
-   TIPOS_SEM_ROTEIRO (entao nao ganha a caixa "escreva quantas de cada"),
-   cai na aba Youtube da Offload como qualquer produto que nao e Academy,
-   e vai pro sprint como "workout" (ver tipoNoSprint).                  */
+/* Workout entrou em 18/12, a pedido dela: cai na aba Youtube da Offload
+   como qualquer produto que nao e Academy, e vai pro sprint como
+   "workout" (ver tipoNoSprint).                                       */
 const TIPOS=['','Vídeo aula','Desafio','Review','Editorial','Academy','Workout','Insert'];
-/* Nestes a gravacao costuma nao ter roteiro: as cenas entram uma a uma */
+/* Nestes a gravacao costuma nao ter roteiro. Desde 21/12 esta lista NAO
+   manda mais na caixa "escreva quantas de cada" — ela aparece em todo
+   produto. Sobrou para o recado da tabela de arquivos.                */
 const TIPOS_SEM_ROTEIRO=['Desafio','Review','Editorial','Insert'];
 const TIPOS_EDITORIAIS=['Desafio','Review','Editorial'];
 /* insert nao entra no sprint: fica so na planilha de offload */
@@ -7660,12 +7692,20 @@ function chaveAula(s){
   return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'')
     .toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 }
-/* o que esta na tela agora e exatamente o que ja foi lancado? */
+/* o que esta na tela agora e exatamente o que ja foi lancado?
+   Dela, 21/12: o STATUS DO SPRINT entra na conta. Trocar o status e um
+   lancamento novo — o script acha a tarefa que ja existe e troca so o
+   status dela, sem criar outra linha. Sem isto o botao ficava travado e
+   nao havia como mudar de To do para Done pelo site.
+   Lancamento antigo, guardado antes de 21/12, nao tem status gravado:
+   nesse caso o status nao conta, para o botao nao destravar sozinho numa
+   diaria que ela ja lancou.                                            */
 function mesmoLancamento(){
   const L=FLUXO.lancado;
   if(!L || !L.quando || !Array.isArray(L.aulas))return false;
   const d=dadosDoLancamento();
   if(chaveAula(d.data)!==chaveAula(L.data))return false;
+  if(L.status && chaveAula(d.status)!==chaveAula(L.status))return false;
   if(d.aulas.length!==L.aulas.length)return false;
   const a=d.aulas.map(chaveAula).sort(), b=L.aulas.map(chaveAula).sort();
   for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;
@@ -7736,6 +7776,7 @@ async function lancarDiaria(){
          ou no computador, a aula ja aparece como lancada.               */
       FLUXO.lancado={quando:new Date().toISOString(),data:d.data,
                      aba:d.abaOffload||'',recado:volta.recado||'',
+                     status:d.status||'',        /* 21/12: entra no mesmoLancamento */
                      aulas:d.aulas.slice()};
       salvarFluxoLocal();
       avisoLancar('✓ '+volta.recado);
@@ -7759,6 +7800,10 @@ function ligarLancamento(){
   if(selAba)selAba.addEventListener('change',function(){ ABA_NA_MAO=true; mostrarJaLancado(); });
   const caixaAulas=document.getElementById('fxLancarAulas');
   if(caixaAulas)caixaAulas.addEventListener('input',function(){ AULAS_NA_MAO=true; mostrarJaLancado(); });
+  /* 21/12: o status entrou na conta do mesmoLancamento, entao mexer nele
+     tem que reavaliar o botao — senao a trava nunca saia                */
+  const selStatus=document.getElementById('fxLancarStatus');
+  if(selStatus)selStatus.addEventListener('change',function(){ mostrarJaLancado(); });
   /* mudou a data: pode ser outra diaria, entao o botao precisa reavaliar */
   const selData=document.getElementById('fxLancarData');
   if(selData)selData.addEventListener('change',mostrarJaLancado);
