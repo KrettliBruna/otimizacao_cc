@@ -548,6 +548,12 @@
   <div class="config" style="grid-template-columns:1fr">
     <div><input type="text" id="nomeAula" placeholder="Ex: Aula 2.6. Aplicando os intervalos em melodias — preenchido sozinho ao subir o PDF"></div>
   </div>
+  <!-- Dela, 22/12: os dois campos de copiar sairam da tela. Nasceram para
+       ela copiar o nome e colar na planilha a mao; hoje o proprio site
+       lanca. A REGRA do nome nao muda em nada: quem decide o nome do .tpp
+       e slugifyAula(nomeAula), e quem vai pro fluxo e o nomeAula limpo —
+       nenhum dos dois passa por aqui. Estes campos eram so a vitrine.
+       Ficam no HTML para nao quebrar quem os procura, mas nunca aparecem. -->
   <div id="nomePreview" style="display:none;">
     <div class="config" style="grid-template-columns:1fr auto;gap:8px;align-items:end;margin-bottom:8px;">
       <div><label>Nome pro TP e pro Fluxo</label><input type="text" id="nomeTPOut" readonly></div>
@@ -673,7 +679,12 @@
 Killing In The Name — Rage Against The Machine"></textarea>
       <div class="fx-micro-bts">
         <button type="button" class="mini" id="btnMicroCriar">Criar cenas</button>
-        <button type="button" class="mini" id="btnMicroAgrupar">Agrupar por fundo</button>
+        <!-- Dela, 22/12: o botao "Agrupar por fundo" saiu. Ele ja era um
+             atalho sem dono: agruparPorFundo() roda sozinho ao sair do
+             campo de fundo ou de recorte, ao escolher um fundo da
+             listinha, e mais uma vez quando a folha e montada. Nada se
+             perdeu tirando o botao — so o aperto.                     -->
+
       </div>
     </div>
     <div id="fxAvisoMicro"></div>
@@ -771,8 +782,15 @@ Killing In The Name — Rage Against The Machine"></textarea>
   <div class="nao-no-pdf caixa-nomes" id="fxLancar">
     <div class="step-label" style="margin-top:22px">Lançar diária nas planilhas</div>
     <div class="fx-cab" id="fxLancarCab">
-      <div><label>Data da diária</label><select id="fxLancarData"></select></div>
-      <div><label>Aba da offload</label><select id="fxLancarAba"></select></div>
+      <!-- Dela, 22/12: a data so aparece quando ha mais de uma para escolher
+           (varias diarias). Com uma so, a caixa era uma lista de um item. -->
+      <div id="fxLancarDataCx"><label>Data da diária</label><select id="fxLancarData"></select></div>
+      <!-- Dela, 22/12: a aba da offload sumiu da tela. Ela nunca precisou
+           escolher: abaOffloadPadrao() ja decide pelo modelo e pelo produto
+           — microaula vai pra Microaula, Academy vai pra Academy, o resto
+           vai pra Youtube. O select continua aqui, escondido, porque e dele
+           que dadosDoLancamento() tira o valor que vai pro script.        -->
+      <div id="fxLancarAbaCx" style="display:none"><label>Aba da offload</label><select id="fxLancarAba"></select></div>
       <div><label>Status no sprint</label><select id="fxLancarStatus"></select></div>
     </div>
     <label for="fxLancarAulas">Aulas gravadas — uma por linha</label>
@@ -4327,13 +4345,13 @@ function atualizarNomePreview(){
   const nome=document.getElementById('nomeAula').value;
   const slug=slugifyAula(nome);
   const pv=document.getElementById('nomePreview');
-  if(nome.trim()){
-    pv.style.display='block';
-    document.getElementById('nomeTPOut').value=slug;
-    document.getElementById('nomeFluxoOut').value=nome.trim();
-  } else {
-    pv.style.display='none';
-  }
+  /* dela, 22/12: continua preenchendo, mas nao aparece mais — ver o
+     comentario no HTML do bloco                                      */
+  if(pv)pv.style.display='none';
+  const tp=document.getElementById('nomeTPOut');
+  const fl=document.getElementById('nomeFluxoOut');
+  if(tp)tp.value=slug;
+  if(fl)fl.value=nome.trim();
 }
 document.getElementById('nomeAula').addEventListener('input',function(){atualizarNomePreview();atualizarResumos();if(typeof sincronizarChaveFluxo==='function')sincronizarChaveFluxo();});
 
@@ -6404,6 +6422,7 @@ function renderDiarias(){
       +'<label style="margin-top:9px">Produtora audiovisual</label>'
       +'<div class="fx-chips fx-prod"></div>';
     const campoData=d.querySelector('.fx-data');
+    ligarCampoData(campoData,function(v){ FLUXO.diarias[i].data=v; });
     campoData.addEventListener('input',function(){FLUXO.diarias[i].data=campoData.value;salvarFluxoLocal();});
     campoData.addEventListener('blur',function(){
       const formatada=formatarData(campoData.value);
@@ -6425,6 +6444,56 @@ function renderDiarias(){
       caixa.appendChild(b);
     });
     cx.appendChild(d);
+  });
+}
+/* ===== a barra nasce enquanto ela digita ================================
+   Dela, 22/12: "quero q enquanto eu digite ele entenda como a data se
+   forma". Antes o campo ficava 22122026 ate sair dele.
+
+   A barra so entra onde NAO ha duvida: dois digitos que sejam um dia
+   valido ganham a primeira barra, dois que sejam um mes valido ganham a
+   segunda. Isso protege a forma curta que ela ja usava — em 51026 o "51"
+   nao e dia nenhum, entao nada e enfiado no meio e o formatarData do blur
+   resolve, como sempre resolveu. Aqui nao se adivinha ano: 26 vira 2026 no
+   blur, nao enquanto ela escreve, senao o campo se fecharia sozinho antes
+   da hora.                                                              */
+function mascaraData(bruto){
+  const d=String(bruto||'').replace(/\D/g,'').slice(0,8);
+  if(d.length<2)return d;
+  const dia=+d.slice(0,2);
+  if(dia<1||dia>31)return d;                    /* forma curta: nao mexe */
+  if(d.length===2)return d+'/';
+  if(d.length===3)return d.slice(0,2)+'/'+d.slice(2);
+  const mes=+d.slice(2,4);
+  if(mes<1||mes>12)return d.slice(0,2)+'/'+d.slice(2);
+  if(d.length===4)return d.slice(0,2)+'/'+d.slice(2,4)+'/';
+  return d.slice(0,2)+'/'+d.slice(2,4)+'/'+d.slice(4);
+}
+/* Liga a mascara num campo de data. O aoMudar e quem guarda o valor: a
+   mascara troca o el.value sem disparar evento, entao quem salva precisa
+   ser chamado por aqui, ou o FLUXO ficaria com o texto velho ate o blur. */
+function ligarCampoData(el,aoMudar){
+  if(!el || el.__dataLigada)return;
+  el.__dataLigada=true;
+  el.setAttribute('inputmode','numeric');
+  el.addEventListener('input',function(ev){
+    const antes=el.value;
+    const apagando=!!(ev && typeof ev.inputType==='string' &&
+                      ev.inputType.indexOf('delete')===0);
+    const pos=(el.selectionStart==null)?antes.length:el.selectionStart;
+    const digitosAntes=(antes.slice(0,pos).match(/\d/g)||[]).length;
+    let novo=mascaraData(antes);
+    /* apagando, a barra do fim nao volta — senao o backspace ficaria preso */
+    if(apagando && novo.slice(-1)==='/' && antes.slice(-1)!=='/')
+      novo=novo.slice(0,-1);
+    if(novo!==antes){
+      el.value=novo;
+      let i=0,c=0;
+      while(i<novo.length && c<digitosAntes){ if(/\d/.test(novo[i]))c++; i++; }
+      while(i<novo.length && novo[i]==='/')i++;
+      try{ el.setSelectionRange(i,i); }catch(e){}
+    }
+    if(aoMudar)aoMudar(el.value);
   });
 }
 /* aceita 51026, 051026, 5102026, 05/10/26... e devolve 05/10/2026 */
@@ -7277,6 +7346,7 @@ function renderFluxoCenas(){
     ligarCampoTake(tr.querySelector('.fx-takes'));
     const dtCena=tr.querySelector('.fx-datacena');
     if(dtCena){
+      ligarCampoData(dtCena,function(v){ d.dataGrav=v; salvarFluxoLocal(); });
       dtCena.addEventListener('blur',function(){
         const f=formatarData(dtCena.value);
         if(f!==dtCena.value){ dtCena.value=f; d.dataGrav=f; }
@@ -7550,6 +7620,7 @@ function montarAbaFluxo(){
   ligarCampo('fxDataMicro','dataMicro');
   const dmicro=document.getElementById('fxDataMicro');
   if(dmicro){
+    ligarCampoData(dmicro,function(v){ FLUXO.dataMicro=v; salvarFluxoLocal(); });
     dmicro.addEventListener('blur',function(){
       const f=formatarData(dmicro.value);
       if(f!==dmicro.value){ dmicro.value=f; FLUXO.dataMicro=f; salvarFluxoLocal(); }
@@ -7610,7 +7681,12 @@ const MESES_SPRINT=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho
    em nenhum deles.                                                     */
 const LINK_PADRAO='https://script.google.com/macros/s/AKfycby7pd_h1yK3NPnPX-Z09sTuAOPjpkAKoEQvdNc0bQTCt0zfDOl5sakDsgXPmAfZgLJrNw/exec';
 function linkLancamento(){ return LINK_PADRAO; }
-let ABA_NA_MAO=false;     /* ela escolheu a aba da offload por conta propria */
+/* Ate 22/12 ela podia escolher a aba da offload na mao, e isto marcava
+   "nao mexa mais". A caixa saiu da tela: a aba agora e sempre a que
+   abaOffloadPadrao() decide. Fica declarado porque renderLancar ainda o
+   zera junto com AULAS_NA_MAO, e porque uma caixa escondida nao dispara
+   change — ninguem mais o liga.                                        */
+let ABA_NA_MAO=false;
 let AULAS_NA_MAO=false;   /* ela mexeu na lista de aulas por conta propria   */
 
 /* a microaula e uma leva de aulas num dia so; os outros fluxos sao de
@@ -7668,9 +7744,16 @@ function renderLancar(forcar){
   const datas=datasDoFluxo();
   const antes=selData.value;
   opcoes(selData,datas.length?datas:[''],datas.indexOf(antes)>=0?antes:(datas[0]||''));
-  /* a aba acompanha o tipo do fluxo ate ela escolher outra na mao */
+  /* Dela, 22/12: so mostra a data quando ha escolha de verdade. Numa
+     diaria so — que e o normal — a caixa nao serve para nada; em varias
+     diarias ela decide QUAL dia esta sendo lancado, entao volta.       */
+  const cxData=document.getElementById('fxLancarDataCx');
+  if(cxData)cxData.style.display=(datas.length>1)?'':'none';
+  /* Dela, 22/12: a aba nao e mais escolhida a mao — abaOffloadPadrao()
+     decide sempre, pelo modelo e pelo produto. O select esta escondido;
+     isto aqui e o que mantem o valor dele certo.                       */
   const selAba=document.getElementById('fxLancarAba');
-  if(selAba && (forcar || !ABA_NA_MAO))opcoes(selAba,ABAS_OFFLOAD,abaOffloadPadrao());
+  if(selAba)opcoes(selAba,ABAS_OFFLOAD,abaOffloadPadrao());
   const selSt=document.getElementById('fxLancarStatus');
   if(selSt && !selSt.value)opcoes(selSt,STATUS_SPRINT,'Done');
   /* a lista acompanha o fluxo ate ela mexer; dai em diante e dela */
@@ -7960,6 +8043,7 @@ function renderDias(){
             +'<input type="text" class="fx-arq" data-tipo="'+escapeHtml(t)+'" placeholder="arquivo" value="'+escapeHtml(d.arquivos[t]||'')+'"></div>';
         }).join('');
     const data=cartao.querySelector('.fx-data');
+    ligarCampoData(data,function(v){ d.data=v; });
     data.addEventListener('input',function(){ d.data=data.value; salvarFluxoLocal(); });
     data.addEventListener('blur',function(){
       const f=formatarData(data.value);
