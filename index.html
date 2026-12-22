@@ -4368,18 +4368,30 @@ function irParaCena(tipo){
      sozinho. O jeito que acerta sempre e cortar o texto na linha alvo,
      mandar a caixa para o fim e ler onde ela parou. E instantaneo, nenhum
      evento dispara, e o texto volta inteiro na mesma linha de codigo.   */
-  let alvo=0;
+  let base=0;
   try{
     ta.value=texto.slice(0,ini);
     ta.scrollTop=ta.scrollHeight;
-    alvo=ta.scrollTop;
+    base=ta.scrollTop;
   } finally {
     ta.value=texto;
   }
+  /* CONTA QUE EU ERREI NA PRIMEIRA VEZ, 22/12. O corte acaba ONDE a cena
+     comeca, entao `base` e a rolagem em que a cena fica encostada no
+     RODAPE da caixa — um pixel abaixo do que da para ver. Eu ainda subia
+     um terco de tela a partir dali, o que a empurrava mais para fora: o
+     texto certo ficava selecionado e ela nao via nada se mexer.
+     O topo da cena e `base + altura da caixa`; de la desco um terco para
+     a cena ficar no primeiro terco da caixa, com a fala dela embaixo.
+     Quando `base` e 0 a cena cabe na primeira tela, e nao ha o que rolar. */
+  const topoDaCena = base>0 ? base+ta.clientHeight : 0;
+  const parar = Math.max(0, topoDaCena - ta.clientHeight/3);
   ta.focus();
   try{ ta.setSelectionRange(ini,fim); }catch(e){}
-  /* um terco de tela acima, para a fala da cena aparecer junto com o rotulo */
-  ta.scrollTop=Math.max(0,alvo-ta.clientHeight/3);
+  /* O navegador rola sozinho para o cursor DEPOIS disto, e passaria por
+     cima. Por isso a rolagem final vai no quadro seguinte.              */
+  ta.scrollTop=parar;
+  if(window.requestAnimationFrame)requestAnimationFrame(function(){ ta.scrollTop=parar; });
   if(acc&&acc.scrollIntoView)acc.scrollIntoView({block:'nearest',behavior:'smooth'});
 }
 
