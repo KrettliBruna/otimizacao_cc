@@ -91,7 +91,12 @@
   .status.err{background:var(--err-bg);border:1px solid var(--err-bd);color:var(--err-fg);}
   .status.warn{background:var(--warn-bg);border:1px solid var(--warn-bd);color:var(--warn-fg);}
   .counts{display:flex;gap:9px;flex-wrap:wrap;margin:10px 0;}
-  .chip{display:flex;align-items:center;gap:6px;padding:6px 12px;border-radius:20px;background:var(--panel);border:1px solid var(--line);font-size:0.83rem;font-weight:600;}
+  /* o chip virou botao em 22/12 (leva ate a cena no roteiro): ganha mao de
+     clique e um realce, sem mudar a aparencia parada                     */
+  .chip{display:flex;align-items:center;gap:6px;padding:6px 12px;border-radius:20px;background:var(--panel);border:1px solid var(--line);font-size:0.83rem;font-weight:600;color:var(--ink);font-family:inherit;cursor:pointer;}
+  .chip:hover{border-color:var(--amber);}
+  .chip:active{transform:translateY(1px);}
+  .chip:focus-visible{outline:2px solid var(--amber);outline-offset:2px;}
   .chip .n{background:var(--ink);color:var(--on-ink);border-radius:10px;padding:1px 8px;font-size:0.75rem;}
   .preview{background:var(--pre-bg);color:var(--pre-fg);border-radius:9px;padding:16px 18px;font-size:0.9rem;line-height:1.6;white-space:pre-wrap;max-height:420px;overflow:auto;}
   .preview .mk{font-weight:700;color:var(--pre-mk);}
@@ -756,11 +761,16 @@ Killing In The Name — Rage Against The Machine"></textarea>
          O accept so com tipos de documento (nada de imagem ou video) faz o
          iPhone e o iPad pularem o menu "Fototeca / Tirar foto" e abrirem
          direto o Arquivos/iCloud. O .pdf entra porque o PDF que a pagina
-         salva carrega o fluxo dentro dele. O .fluxo entra na lista pelos arquivos
-         antigos no computador; o iOS ignora essa extensao, que ele nao
-         conhece, e por isso arquivo .fluxo aparece cinza la. -->
+         salva carrega o fluxo dentro dele.
+         A extensao .fluxo saiu em 22/12: ela confirmou que nao existe mais
+         nenhum arquivo desses no computador. Era de uma versao em que o
+         fluxo era salvo num arquivo so dele, e o iOS mostrava esse arquivo
+         cinza por nao conhecer a extensao. Quem LE o arquivo nao olha a
+         extensao — olha o conteudo —, entao tirar daqui so muda o que o
+         seletor oferece. Se um dia aparecer um .fluxo antigo, e so renomear
+         para .json que a pagina abre igual. -->
     <input type="file" id="fxArquivoFluxo" class="arquivo-fora"
-           accept=".pdf,.json,.fluxo,application/pdf,application/json">
+           accept=".pdf,.json,application/pdf,application/json">
     <button class="mini" id="btnTrocarPasta" onclick="salvarTudo(true)">Trocar pasta</button>
     <span class="folder-name" id="fxPastaNome"></span>
     <span class="copied" id="fxSalvoOk" style="display:none">✓ salvo</span>
@@ -3798,6 +3808,41 @@ function renumerar(){
 /* Roteiros que vem no mesmo PDF mas nao sao desta aula. O reels e outro
    produto: tem o proprio cabecalho e a propria numeracao de cena.     */
 const SECOES_IGNORADAS=/^(REELS|SHORTS?)$/i;
+/* ===== onde um roteiro acaba e o outro comeca =========================
+   Achado em 22/12, atras do pedido dela de mandar a cena nova para o
+   bloco do site. O roteiro escreve esta linha de DUAS formas:
+
+       ROTEIRO DO YOUTUBE / ROTEIRO DO SITE      (o Pontes)
+       ROTEIRO YOUTUBE    / ROTEIRO SITE         (o Knockin')
+
+   So a primeira era reconhecida. Na segunda os dois roteiros viravam UM
+   SO, e isso nao era so cosmetico: a numeracao dos dois se misturava, a
+   CAM se espalhava de um roteiro para o outro, nao havia como mandar uma
+   cena nova para o bloco do site — e era dai que vinha o aviso de
+   "Rotulos repetidos: LOC 01, LOC 02", que estava anotado como esperado.
+
+   A forma sem o "DO" exige a linha INTEIRA em maiuscula e curta: sem
+   isso, uma fala que comecasse com "Roteiro de estudos..." partiria a
+   aula em duas.                                                        */
+const RE_SECAO_COM_DO=/^ROTEIRO\s+D[OA]\s+(.+)$/i;
+const RE_SECAO_SEM_DO=/^ROTEIRO\s+([A-ZÀ-Ý][A-ZÀ-Ý0-9 ]{1,28})$/;
+function marcadorDeSecao(l){
+  /* Vindo do PDF esta linha mora na coluna estreita da esquerda, entao
+     chega com a marca dessa coluna grudada na frente (\u0001). Ela nao e
+     espaco: sem tirar aqui, "ROTEIRO YOUTUBE" nunca batia, e so o segundo
+     marcador era visto — por acaso, depois de passar pela limpeza do
+     texto. Era metade da divisao entre os dois roteiros faltando.
+
+     Os dois codigos vao escritos a mao, e nao por MARCA_ESQ/MARCA_FALA, so
+     porque aquelas constantes nascem mais abaixo no arquivo e esta funcao
+     pode rodar antes.                                                   */
+  const linha=String(l||'').replace(/[\u0001\u0002]/g,'').trim();
+  let m=linha.match(RE_SECAO_COM_DO);
+  if(m)return m[1].trim().toUpperCase();
+  m=linha.match(RE_SECAO_SEM_DO);
+  if(m && linha===linha.toUpperCase())return m[1].trim().toUpperCase();
+  return null;
+}
 /* ---------- parse ---------- */
 function parse(raw){
   const lines=raw.split(/\r?\n/);
@@ -3805,15 +3850,15 @@ function parse(raw){
   let atual=null;
   let secao=null;
   let pular=false;
-  lines.forEach(rawLineBruta=>{
+  lines.forEach((rawLineBruta,idxLinha)=>{
     /* a marca de "isto e fala, nao rotulo" e consumida aqui e nao segue
        adiante: dali em diante a linha e uma linha de fala como as outras */
     const ehFala=rawLineBruta.indexOf(MARCA_FALA)>=0;
     const rawLine=ehFala?rawLineBruta.split(MARCA_FALA).join(''):rawLineBruta;
     const l=rawLine.trim();
-    const mSec=l.match(/^ROTEIRO\s+DO\s+(.+)$/i);
+    const mSec=marcadorDeSecao(l);
     if(mSec){
-      secao=mSec[1].trim().toUpperCase();
+      secao=mSec;
       /* O roteiro do reels nao e desta aula: e outro produto, com Nome,
          Tipo, LOC e TOCA proprios, que vem no mesmo PDF. Ignorado
          inteiro - cenas, falas e cabecalho - ate comecar outro roteiro.
@@ -3832,7 +3877,10 @@ function parse(raw){
         if(n.resto)atual.text.push(n.resto);
         return;
       }
-      atual={type:n.type,num:n.num,label:n.label,secao:secao,text:[]};
+      /* `linha` e de onde no roteiro esta cena saiu. Serve para os botoes de
+         contagem levarem ate ela (22/12). E so uma anotacao: nada no .tpp,
+         no fluxo ou na conferencia olha para este campo.                  */
+      atual={type:n.type,num:n.num,label:n.label,secao:secao,text:[],linha:idxLinha};
       if(n.resto)atual.text.push(n.resto);
       scenes.push(atual);
     } else if(atual){
@@ -4049,6 +4097,27 @@ function organizarAvulsas(){
    por TOCA" - ela vai pro fim, que e onde a pessoa vai procurar.
    Sem roteiro (Desafio, Review) nada muda: base vazia, todas caem no fim,
    exatamente como antes. */
+/* ===== com dois roteiros, a cena nova vai para o do SITE ================
+   Dela, 22/12: "vai para o site, porque é onde tem as explicações da aula;
+   youtube é só introdução e despedida praticamente".
+
+   Antes a busca corria o fluxo de ponta a ponta, e como os dois blocos
+   comecam no 01, escrever "LOC 2" caia sempre no bloco do YouTube — e nao
+   havia como alcancar o do site a nao ser escrevendo um numero que so
+   existisse la.
+
+   Vale so quando ha mais de um bloco E um deles e o do site. Roteiro unico
+   nao muda em nada, e se o bloco do site nao tiver aquele tipo de cena a
+   busca volta a correr o fluxo inteiro.                                  */
+function secaoPreferida(base){
+  const secs=[];
+  (base||[]).forEach(function(b){
+    const k=b.secao||''; if(secs.indexOf(k)<0)secs.push(k);
+  });
+  if(secs.length<2)return null;
+  for(let i=0;i<secs.length;i++)if(/SITE/i.test(secs[i]))return secs[i];
+  return null;
+}
 function juntarAvulsas(){
   /* COPIAS das cenas do roteiro, nunca as originais: aqui os numeros sao
      reescritos, e STATE.base precisa continuar sendo o roteiro cru. Senao
@@ -4064,6 +4133,23 @@ function juntarAvulsas(){
   const mesmoGrupo=function(sc,g2,sec){
     return g2===sc.grupo && (sec||'')===(sc.secao||'');
   };
+  const pref=secaoPreferida(base);
+  /* Procura onde a cena entra. `so` limita a um bloco de roteiro; com null
+     procura no fluxo inteiro, que era o jeito antigo.                    */
+  const procurar=function(sc,meu,so){
+    let ins=-1, ref=-1;
+    for(let j=0;j<base.length;j++){
+      if(so!==null && (base[j].secao||'')!==so)continue;
+      const g=grupoDaCena(base[j].label)||String(base[j].type||'').toUpperCase();
+      if(g!==sc.grupo)continue;
+      ref=j;
+      /* >= e nao >: escreveu LOC 03, ela TOMA o lugar do 03 e o 03
+         antigo desce pra 04. Era isso que ela pediu.                */
+      if(numeroDaCena(base[j].label)>=meu){ ins=j; break; }  /* entra antes desta */
+      ins=j+1;                        /* depois desta, ate achar uma maior */
+    }
+    return {ins:ins,ref:ref};
+  };
   listaAvulsas().forEach(function(a,i){
     const sc={type:'CENA',id:a.id,num:i+1,label:a.rotulo||'',
               grupo:grupoDaCena(a.rotulo),secao:'',text:[]};
@@ -4073,15 +4159,11 @@ function juntarAvulsas(){
     const meu=numeroDaCena(a.rotulo);
     let ins=-1, ref=-1;
     if(sc.grupo){
-      for(let j=0;j<base.length;j++){
-        const g=grupoDaCena(base[j].label)||String(base[j].type||'').toUpperCase();
-        if(g!==sc.grupo)continue;
-        ref=j;
-        /* >= e nao >: escreveu LOC 03, ela TOMA o lugar do 03 e o 03
-           antigo desce pra 04. Era isso que ela pediu.                */
-        if(numeroDaCena(base[j].label)>=meu){ ins=j; break; }  /* entra antes desta */
-        ins=j+1;                        /* depois desta, ate achar uma maior */
-      }
+      /* primeiro no bloco do site, quando existe; se aquele bloco nao tiver
+         esse tipo de cena, procura no fluxo inteiro, como antes          */
+      let r=procurar(sc,meu,pref);
+      if(r.ref<0 && pref!==null)r=procurar(sc,meu,null);
+      ins=r.ins; ref=r.ref;
     }
     if(ref<0){ fora.push(sc); return; }   /* o roteiro nao tem esse tipo */
     sc.secao=base[ref].secao||'';
@@ -4232,12 +4314,73 @@ function processar(){
   doFiltro.forEach(s=>counts[s.type]=(counts[s.type]||0)+1);
   const c=document.getElementById('counts'); c.innerHTML='';
   ORDEM.filter(t=>counts[t]).forEach(t=>{
-    c.innerHTML+=`<div class="chip">${t}<span class="n">${counts[t]}</span></div>`;
+    c.innerHTML+=`<button type="button" class="chip" data-tipo="${t}" title="Ir para a próxima ${t} no roteiro">${t}<span class="n">${counts[t]}</span></button>`;
   });
+  ligarChipsDeCena();
 
   document.getElementById('results').style.display='block';
   renderPreview();
   atualizarFluxo();
+}
+
+/* ===== os botoes de contagem levam ate a cena ===========================
+   Dela, 22/12: "gostaria de clicar nesses botoes e ir pra parte do TP
+   referente a ela. Quando seleciono LOC, vai pra primeira LOC; seleciono de
+   novo e vai pra segunda, e assim com todas as cenas".
+
+   Cada clique anda uma cena daquele tipo e volta ao comeco no fim da volta,
+   entao o botao de LOC 3 leva a 1a, a 2a, a 3a e de novo a 1a. A contagem e
+   por tipo: andar nas LOC nao mexe em onde ela parou nos ACORDES.
+
+   De onde sai a posicao: do proprio `parse` do texto que esta na caixa
+   AGORA — a mesma funcao que conta as cenas e monta o .tpp. Por isso o
+   botao nunca aponta para um lugar diferente do que ele conta, mesmo que
+   ela edite o roteiro depois de processar.                               */
+let CHIP_PASSO={};
+function ligarChipsDeCena(){
+  document.querySelectorAll('#counts .chip[data-tipo]').forEach(function(b){
+    if(b.__chipLigado)return;
+    b.__chipLigado=true;
+    b.addEventListener('click',function(){ irParaCena(b.dataset.tipo); });
+  });
+}
+function irParaCena(tipo){
+  if(!ta)return;
+  const cenas=parse(ta.value).filter(function(s){
+    return s.type===tipo && typeof s.linha==='number';
+  });
+  if(!cenas.length)return;
+  const i=(CHIP_PASSO[tipo]||0)%cenas.length;
+  CHIP_PASSO[tipo]=i+1;
+  const linha=cenas[i].linha;
+
+  /* a caixa do roteiro vive fechada; sem abrir, o pulo nao se ve */
+  const acc=document.getElementById('accRoteiro');
+  if(acc && !acc.classList.contains('aberto'))toggleAcc('accRoteiro');
+
+  const texto=ta.value, partes=texto.split(/\r?\n/);
+  let ini=0;
+  for(let k=0;k<linha && k<partes.length;k++)ini+=partes[k].length+1;
+  const fim=ini+(partes[linha]||'').length;
+
+  /* Rolar uma caixa de texto ate uma linha nao tem jeito direto: a linha
+     que o navegador desenha nao e a linha do texto, porque o texto dobra
+     sozinho. O jeito que acerta sempre e cortar o texto na linha alvo,
+     mandar a caixa para o fim e ler onde ela parou. E instantaneo, nenhum
+     evento dispara, e o texto volta inteiro na mesma linha de codigo.   */
+  let alvo=0;
+  try{
+    ta.value=texto.slice(0,ini);
+    ta.scrollTop=ta.scrollHeight;
+    alvo=ta.scrollTop;
+  } finally {
+    ta.value=texto;
+  }
+  ta.focus();
+  try{ ta.setSelectionRange(ini,fim); }catch(e){}
+  /* um terco de tela acima, para a fala da cena aparecer junto com o rotulo */
+  ta.scrollTop=Math.max(0,alvo-ta.clientHeight/3);
+  if(acc&&acc.scrollIntoView)acc.scrollIntoView({block:'nearest',behavior:'smooth'});
 }
 
 /* ================= conferencia de integridade ================= */
